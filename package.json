@@ -1,0 +1,24 @@
+{
+  "name": "bank-statement-reconciliation-kit",
+  "version": "1.1.0",
+  "description": "Zero-dependency Node.js & Python CLI tools for penny-exact bank statement CSV auditing, Error OL-222-safe QuickBooks .QBO generation/validation, and Beancount/Ledger export.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "audit-csv": "./bin/audit-csv.mjs",
+    "csv-to-qbo": "./bin/csv-to-qbo.mjs",
+    "validate-qbo": "./bin/validate-qbo.mjs",
+    "csv-to-beancount": "./bin/csv-to-beancount.mjs"
+  },
+  "scripts": {
+    "test": "node test/run-tests.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ijuaner/bank-statement-reconciliation-kit.git"
+  },
+  "homepage": "https://stmtcheck.newideas.cc"
+}

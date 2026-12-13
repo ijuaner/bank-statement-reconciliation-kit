@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Plain Text Accounting exporter (Beancount & Ledger/hledger).
+ * Converts a reconciled bank/credit-card CSV into double-entry journal postings
+ * with an optional closing balance assertion directive.
+ * Part of https://github.com/ijuaner/bank-statement-reconciliation-kit (powered by StmtCheck).
+ */
+import fs from "node:fs";
+import { parseCsv, parseMoneyToCents } from "./audit-csv.mjs";
+
+function toIsoDate(raw, dateFormat = "auto") {
+  const s = String(raw || "").trim();
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+  const slash = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (slash) {
+    const p1 = Number(slash[1]);
+    const p2 = Number(slash[2]);
+    const useDmy = dateFormat === "dmy" || (dateFormat === "auto" && p1 > 12 && p2 <= 12);
+    const month = useDmy ? slash[2] : slash[1];
+    const day = useDmy ? slash[1] : slash[2];
+    return `${slash[3]}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  }
+  const dot = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (dot) return `${dot[3]}-${dot[2].padStart(2, "0")}-${dot[1].padStart(2, "0")}`;
+  return "2026-01-01";
+}
+
+function nextDayIso(iso) {
+  const dt = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return iso;
+  dt.setUTCDate(dt.getUTCDate() + 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const file = args[0];
+  if (!file || file.startsWith("-")) {
+    console.error(
+      "Usage: node bin/csv-to-beancount.mjs <file.csv> [--account Assets:Bank:Checking] [--currency USD] [--format beancount|ledger] [--closing 18372.55] [--date-format auto|mdy|dmy] [--out ledger.beancount]"
+    );
+    process.exit(1);
+  }
+  const getFlag = (name, fallback = "") => {
+    const i = args.indexOf(name);
+    return i !== -1 && args[i + 1] ? args[i + 1] : fallback;
+  };
+
+  const account = getFlag("--account", "Assets:Bank:Checking");
+  const expenseAccount = getFlag("--expense", "Expenses:Uncategorized");
+  const incomeAccount = getFlag("--income", "Income:Uncategorized");
+  const currency = getFlag("--currency", "USD").toUpperCase();
+  const format = getFlag("--format", "beancount").toLowerCase();
+  const dateFormat = getFlag("--date-format", "auto").toLowerCase();
+  const closingCents = parseMoneyToCents(getFlag("--closing", ""));
+  const outFile = getFlag("--out", "");
+
+  const rows = parseCsv(fs.readFileSync(file, "utf8"));
+  if (rows.length < 2) {
+    console.error("CSV must contain a header row and at least one transaction row.");
+    process.exit(1);
+  }
+
+  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
+  const findCol = (res) => headers.findIndex((h) => res.some((re) => re.test(h)));
+  const dateIdx = findCol([/\bdate\b/, /\bposted\b/, /\bdatum\b/]);
+  const descIdx = findCol([/\bdesc/, /\bpayee\b/, /\bmemo\b/, /\bverwendung/]);
+  const debitIdx = findCol([/\bdebit\b/, /\bwithdraw/, /\bcharge/, /\bsoll\b/]);
+  const creditIdx = findCol([/\bcredit\b/, /\bdeposit/, /\bpayment/, /\bhaben\b/]);
+  const amtIdx = findCol([/\bamount\b/, /\bsigned\b/, /\bbetrag\b/]);
+
+  const blocks = [];
+  let lastDate = "2026-01-01";
+  let txCount = 0;
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (/^(AUDIT SUMMARY|TOTALS?:?$)/i.test((r[0] || "").trim())) continue;
+    const date = toIsoDate(dateIdx !== -1 ? r[dateIdx] : "", dateFormat);
+    lastDate = date;
+    const desc = ((descIdx !== -1 ? r[descIdx] : "") || "Bank Transaction")
+      .replace(/"/g, "'")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    let signedCents = 0;
+    if (debitIdx !== -1 || creditIdx !== -1) {
+      const d = Math.abs(parseMoneyToCents(debitIdx !== -1 ? r[debitIdx] : null) ?? 0);
+      const c = Math.abs(parseMoneyToCents(creditIdx !== -1 ? r[creditIdx] : null) ?? 0);
+      signedCents = c - d;
+    } else if (amtIdx !== -1) {
+      signedCents = parseMoneyToCents(r[amtIdx]) ?? 0;
+    }
+
+    const amt = (signedCents / 100).toFixed(2);
+    const counterAmt = (-signedCents / 100).toFixed(2);
+    const counterAcct = signedCents < 0 ? expenseAccount : incomeAccount;
+    txCount++;
+
+    if (format === "ledger") {
+      blocks.push(
+        `${date.replace(/-/g, "/")} * ${desc}\n  ${account}    ${amt} ${currency}\n  ${counterAcct}    ${counterAmt} ${currency}`
+      );
+    } else {
+      blocks.push(
+        `${date} * "${desc}"\n  ${account}  ${amt} ${currency}\n  ${counterAcct}  ${counterAmt} ${currency}`
+      );
+    }
+  }
+
+  if (closingCents !== null && format === "beancount") {
+    // Beancount balance assertions are checked at the start of the assertion day (next day)
+    blocks.push(
+      `${nextDayIso(lastDate)} balance ${account}  ${(closingCents / 100).toFixed(2)} ${currency}`
+    );
+  }
+
+  const output = `; Generated by bank-statement-reconciliation-kit (${txCount} transactions)\n\n${blocks.join("\n\n")}\n`;
+
+  if (outFile) {
+    fs.writeFileSync(outFile, output, "utf8");
+    console.log(`Wrote ${txCount} ${format} entries to ${outFile}`);
+  } else {
+    process.stdout.write(output);
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main();
+}
