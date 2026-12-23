@@ -1,6 +1,6 @@
 {
   "name": "bank-statement-reconciliation-kit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Zero-dependency Node.js & Python CLI tools for penny-exact bank statement CSV auditing, Error OL-222-safe QuickBooks .QBO generation/validation, and Beancount/Ledger export.",
   "type": "module",
   "license": "MIT",

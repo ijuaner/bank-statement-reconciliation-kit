@@ -10,14 +10,16 @@ Zero-dependency **Node.js** & **Python** utilities for bookkeepers, accountants,
 > **Need to extract directly from native or scanned PDF bank statements?**
 > Try **[StmtCheck](https://stmtcheck.newideas.cc?utm_source=github)** — math-verified PDF-to-QuickBooks (`.QBO`/CSV), Xero CSV, and Excel conversion with zero file retention and never-expiring page packs (from $9 one-time, no monthly subscriptions).
 >
-> **Prefer a free browser-only GUI?** Use our zero-upload **[Free CSV Balance Auditor](https://stmtcheck.newideas.cc/tools/csv-balance-auditor?utm_source=github)**.
+> **Prefer a free browser-only GUI (zero upload)?**
+> - **[Free CSV Balance Auditor](https://stmtcheck.newideas.cc/tools/csv-balance-auditor?utm_source=github)** — audit bank/credit-card CSVs to `$0.00` variance & catch `2×` OCR sign flips locally.
+> - **[Free QuickBooks .QBO Error OL-222 Validator & Auto-Fixer](https://stmtcheck.newideas.cc/tools/qbo-ol-222-validator?utm_source=github)** — diagnose and 1-click auto-fix broken `.QBO` Web Connect files right in your browser.
 
 ---
 
-## What's Inside (`v1.1.0`)
+## What's Inside (`v1.2.0`)
 
 1. **`bin/audit-csv.mjs` (Node.js ≥ 18, zero deps)** — Audits any US or EU/UK bank/credit-card CSV in integer cents (`Opening + Credits - Debits = Closing` for checking; `Opening + Charges - Payments = Closing` for credit cards). Re-anchors on every printed balance line so one bad row never cascades, and detects exact `2×` OCR sign flips automatically.
-2. **`bin/validate-qbo.mjs` (Node.js ≥ 18, zero deps)** — Offline **QuickBooks Error OL-222 Linter** that detects missing OFX 1.02 blank-line separators, non-USASCII bytes (em-dashes, curly quotes, `€`), unescaped `&`/`<`/`>` or truncated `&am` entities, `>32`-char `<NAME>` tags, missing `<INTU.BID>`, and duplicate `<FITID>` values.
+2. **`bin/validate-qbo.mjs` (Node.js ≥ 18, zero deps)** — Offline **QuickBooks Error OL-222 Linter & Auto-Fixer (`--fix`)** that detects and repairs missing OFX 1.02 blank-line separators, non-USASCII bytes (em-dashes, curly quotes, `€`), unescaped `&`/`<`/`>` or truncated `&am` entities, `>32`-char `<NAME>` tags, missing/invalid `<INTU.BID>`, EU comma-decimal amounts, `DD/MM/YYYY` dates, and duplicate `<FITID>` values (preserving valid bank IDs up to 255 chars).
 3. **`bin/csv-to-qbo.mjs` (Node.js ≥ 18, zero deps)** — Converts a verified CSV into an OL-222-safe QuickBooks `.QBO` (OFX 1.02 SGML) file with strict US-ASCII transliteration, entity-safe 32-char `<NAME>` truncation, currency-aware `<CURDEF>`/`<BANKID>`, and deterministic SHA-256 `<FITID>` hashes.
 4. **`bin/csv-to-beancount.mjs` (Node.js ≥ 18, zero deps)** — Plain Text Accounting exporter supporting **Beancount** (with next-day `balance` assertion) and **Ledger / hledger** double-entry format.
 5. **`python/audit_csv.py` (Python ≥ 3.9, stdlib only)** — Pure Python integer-cent auditor for CPA / bookkeeping pipelines.
@@ -52,10 +54,14 @@ node bin/audit-csv.mjs samples/eu-checking-clean.csv \
   --currency EUR
 ```
 
-### 2. Lint a `.QBO` file offline for QuickBooks Error OL-222 traps
+### 2. Lint & auto-fix a `.QBO` file offline for QuickBooks Error OL-222 traps
 
 ```bash
+# Audit only
 node bin/validate-qbo.mjs samples/broken-ol222.qbo
+
+# Auto-repair and write a QuickBooks-ready .QBO file
+node bin/validate-qbo.mjs samples/broken-ol222.qbo --fix --out fixed-ol222.qbo
 ```
 
 Example output:
@@ -120,6 +126,16 @@ npm test
 - [Citibank PDF to Excel & QuickBooks](https://stmtcheck.newideas.cc/banks/citibank-pdf-to-excel?utm_source=github)
 - [TD Bank PDF to QuickBooks & Xero](https://stmtcheck.newideas.cc/banks/td-bank-pdf-to-quickbooks?utm_source=github)
 - [PNC Bank PDF to QuickBooks & Excel](https://stmtcheck.newideas.cc/banks/pnc-bank-pdf-to-quickbooks?utm_source=github)
+- [US Bank PDF to QuickBooks & Excel](https://stmtcheck.newideas.cc/banks/us-bank-pdf-to-quickbooks?utm_source=github)
+- [Barclays UK PDF Statement to Xero & QuickBooks](https://stmtcheck.newideas.cc/banks/barclays-pdf-statement-to-xero-quickbooks?utm_source=github)
+- [RBC Royal Bank PDF to QuickBooks & Xero Canada](https://stmtcheck.newideas.cc/banks/rbc-pdf-to-quickbooks?utm_source=github)
+
+### Pay-As-You-Go Comparisons (No Monthly Subscriptions)
+
+- [DocuClipper Alternative ($9 One-Time vs Monthly Sub)](https://stmtcheck.newideas.cc/compare/docuclipper-alternative?utm_source=github)
+- [Dext Prepare Alternative for Bank Statement PDFs](https://stmtcheck.newideas.cc/compare/dext-alternative?utm_source=github)
+- [MoneyThumb (2qboConvert) Alternative](https://stmtcheck.newideas.cc/compare/moneythumb-alternative?utm_source=github)
+- [ProperSoft (Bank2QBO) Alternative](https://stmtcheck.newideas.cc/compare/propersoft-alternative?utm_source=github)
 
 ## License
 

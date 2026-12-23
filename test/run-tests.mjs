@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMoneyToCents } from "../bin/audit-csv.mjs";
 import { ofxEscape, toSafeAscii } from "../bin/csv-to-qbo.mjs";
-import { validateQbo } from "../bin/validate-qbo.mjs";
+import { repairQbo, validateQbo } from "../bin/validate-qbo.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runNode = (script, args) =>
@@ -151,5 +151,46 @@ const pyOut = execFileSync(
 );
 assert.match(pyOut, /Status: RECONCILED/);
 
+// 9. validate-qbo.mjs --fix repairs broken-ol222.qbo & edge cases cleanly
+const fixedQboPath = path.join(tmpDir, "fixed-ol222.qbo");
+const fixOut = runNode("bin/validate-qbo.mjs", [
+  path.join(root, "samples/broken-ol222.qbo"),
+  "--fix",
+  "--out",
+  fixedQboPath,
+]);
+assert.match(fixOut, /QBO Auto-Fix: PASS/);
+const fixedQboText = fs.readFileSync(fixedQboPath, "utf8");
+const fixedCheck = validateQbo(fixedQboText);
+assert.equal(fixedCheck.ok, true, JSON.stringify(fixedCheck.errors));
+assert.equal(fixedCheck.warnings.length, 0);
+assert.equal(fixedQboText.includes("&amp;amp;"), false);
+assert.equal(/[^\x09\x0A\x0D\x20-\x7E]/.test(fixedQboText), false);
+
+const uuidFitId = "12345678-1234-1234-1234-1234567890ab";
+const edgeQbo = [
+  "OFXHEADER:100",
+  "DATA:OFXSGML",
+  "VERSION:102",
+  "ENCODING:UTF-8",
+  "",
+  "<OFX>",
+  "<SIGNONMSGSRSV1><SONRS><INTU.BID>3000</INTU.BID></SONRS></SIGNONMSGSRSV1>",
+  "<BANKMSGSRSV1><STMTRS><CURDEF>EUR<BANKACCTFROM><BANKID> 021000021<ACCTID>9988</BANKACCTFROM>",
+  `<BANKTRANLIST><STMTTRN><TRNTYPE>DEBIT<DTPOSTED>25/11/2026<TRNAMT>-142,50<FITID>${uuidFitId}<NAME>MCDONALD&#39;S CAFÉ</STMTTRN>`,
+  "<STMTTRN><DTPOSTED>2026-11-26<TRNAMT>(-50.00)<PAYEE><NAME>FM&AM<ADDR1>100 MAIN ST</PAYEE></STMTTRN>",
+  "</BANKTRANLIST></STMTRS></BANKMSGSRSV1></OFX>",
+].join("\r\n");
+const edgeRepaired = repairQbo(edgeQbo, { intuBid: "2430" });
+assert.equal(edgeRepaired.after.ok, true, JSON.stringify(edgeRepaired.after.errors));
+assert.equal(edgeRepaired.after.warnings.length, 0);
+assert.ok(edgeRepaired.fixedText.includes("<INTU.BID>3000</INTU.BID>"));
+assert.ok(edgeRepaired.fixedText.includes("<TRNAMT>-142.50"));
+assert.ok(edgeRepaired.fixedText.includes("<TRNAMT>-50.00"));
+assert.ok(edgeRepaired.fixedText.includes("<DTPOSTED>20261125120000"));
+assert.ok(edgeRepaired.fixedText.includes(`<FITID>${uuidFitId}`));
+assert.ok(edgeRepaired.fixedText.includes("<NAME>MCDONALD'S CAFE"));
+assert.ok(edgeRepaired.fixedText.includes("<NAME>FM&amp;AM<ADDR1>100 MAIN ST</PAYEE>"));
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
-console.log("ALL 8 TEST SUITES PASSED");
+console.log("ALL 9 TEST SUITES PASSED");
