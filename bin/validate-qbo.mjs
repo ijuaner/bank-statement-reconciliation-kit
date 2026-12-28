@@ -11,6 +11,7 @@
  *   7. Invalid <DTPOSTED> calendar dates or formatted <TRNAMT> (incl. EU comma decimals & parentheses)
  */
 import fs from "node:fs";
+import { isDirectEntrypoint } from "./audit-csv.mjs";
 
 const KNOWN_TRN_TAGS = [
   "STMTTRN",
@@ -704,6 +705,6 @@ function main() {
   process.exit(result.ok ? 0 : 2);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectEntrypoint(import.meta.url)) {
   main();
 }

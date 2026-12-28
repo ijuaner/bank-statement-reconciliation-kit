@@ -1,16 +1,25 @@
 #!/usr/bin/env node
 /**
  * Converts a reconciled bank/credit-card CSV into an Error OL-222-safe
- * QuickBooks Web Connect (.QBO / OFX 1.02 SGML) file with:
- *   - Strict USASCII transliteration (no em-dashes, smart quotes, or UTF-8 bytes)
- *   - Entity-safe truncation (<NAME> <= 32 chars, <MEMO> <= 255 chars; never slices &amp;)
+ * QuickBooks Web Connect (.QBO / OFX 1.02 SGML) file (v1.3.0) with:
+ *   - Real bank CSV support: Chase newest-first chronological ordering, Bank of America
+ *     summary preambles, UK Barclays/Lloyds Money Out/In, EU semicolon/decimal-comma CSVs
+ *   - Unified credit-card polarity handling (Chase negative-charge & Amex/Citi positive-charge)
+ *   - U.S. Bank check-number asterisk sanitization (1842* -> <CHECKNUM>1842)
+ *   - Strict USASCII transliteration & entity-safe truncation (<NAME> <= 32 chars)
  *   - CRLF OFX 1.02 header framing + blank line separator
  *   - Currency-aware <CURDEF> and neutral non-US <BANKID>000000000
  *   - Deterministic SHA-256 <FITID> hashes to prevent duplicate imports
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { parseCsv, parseMoneyToCents } from "./audit-csv.mjs";
+import {
+  auditCsv,
+  isDirectEntrypoint,
+  normalizeDateIso,
+  parseMoneyToCents,
+  readCliFlag,
+} from "./audit-csv.mjs";
 
 export function toSafeAscii(raw) {
   return String(raw || "")
@@ -45,82 +54,52 @@ export function ofxEscape(raw, maxLen) {
 }
 
 export function toOfxDate(raw, dateFormat = "auto") {
-  const s = String(raw || "").trim();
-  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (iso) {
-    return `${iso[1]}${iso[2].padStart(2, "0")}${iso[3].padStart(2, "0")}120000`;
-  }
-  const slash = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (slash) {
-    const p1 = Number(slash[1]);
-    const p2 = Number(slash[2]);
-    const useDmy = dateFormat === "dmy" || (dateFormat === "auto" && p1 > 12 && p2 <= 12);
-    const month = useDmy ? slash[2] : slash[1];
-    const day = useDmy ? slash[1] : slash[2];
-    return `${slash[3]}${month.padStart(2, "0")}${day.padStart(2, "0")}120000`;
-  }
-  const dot = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-  if (dot) {
-    return `${dot[3]}${dot[2].padStart(2, "0")}${dot[1].padStart(2, "0")}120000`;
+  const iso = normalizeDateIso(raw, dateFormat);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    return `${iso.replace(/-/g, "")}120000`;
   }
   return "20260101120000";
 }
 
-function main() {
-  const args = process.argv.slice(2);
-  const file = args[0];
-  if (!file || file.startsWith("-")) {
-    console.error(
-      "Usage: node bin/csv-to-qbo.mjs <file.csv> [--acct 4821] [--type checking|credit_card] [--currency USD|EUR|GBP|CAD] [--bid 2430] [--date-format auto|mdy|dmy] [--closing 0.00] [--out statement.qbo]"
-    );
-    process.exit(1);
-  }
-  const getFlag = (name, fallback = "") => {
-    const i = args.indexOf(name);
-    return i !== -1 && args[i + 1] ? args[i + 1] : fallback;
-  };
+export function convertCsvToQbo(csvText, options = {}) {
+  const accountType = options.accountType === "credit_card" ? "credit_card" : "checking";
+  const dateFormat = String(options.dateFormat || "auto").trim().toLowerCase();
+  const hasExplicitClosing =
+    options.closing !== undefined && options.closing !== null && options.closing !== "";
+  const audit = auditCsv(csvText, {
+    accountType,
+    currency: options.currency,
+    closing: hasExplicitClosing ? String(options.closing) : undefined,
+    dateFormat,
+    positiveCharges: options.positiveCharges,
+  });
 
-  const rows = parseCsv(fs.readFileSync(file, "utf8"));
-  if (rows.length < 2) {
-    console.error("CSV must contain a header row and at least one transaction row.");
-    process.exit(1);
-  }
-  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
-  const findCol = (res) => headers.findIndex((h) => res.some((re) => re.test(h)));
-  const dateIdx = findCol([/\bdate\b/, /\bposted\b/, /\bdatum\b/]);
-  const descIdx = findCol([/\bdesc/, /\bpayee\b/, /\bmemo\b/, /\bverwendung/]);
-  const debitIdx = findCol([/\bdebit\b/, /\bwithdraw/, /\bcharge/, /\bsoll\b/]);
-  const creditIdx = findCol([/\bcredit\b/, /\bdeposit/, /\bpayment/, /\bhaben\b/]);
-  const amtIdx = findCol([/\bamount\b/, /\bsigned\b/, /\bbetrag\b/]);
-  const checkIdx = findCol([/\bcheck/, /\bcheque/]);
-
-  const acct = getFlag("--acct", "0000").replace(/[^A-Za-z0-9]/g, "") || "0000";
-  const isCc = getFlag("--type", "checking") === "credit_card";
-  const rawCur = getFlag("--currency", "USD").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3);
-  const currency = rawCur.length === 3 ? rawCur : "USD";
+  const acct =
+    (String(options.acct || "0000").replace(/[^A-Za-z0-9]/g, "") || "0000").slice(0, 22);
+  const isCc = accountType === "credit_card";
+  const currency = audit.currency || "USD";
   const bankId = currency === "USD" ? "021000021" : "000000000";
-  const intuBid = getFlag("--bid", "2430").replace(/[^0-9]/g, "") || "2430";
-  const dateFormat = getFlag("--date-format", "auto").toLowerCase();
-  const closingCents = parseMoneyToCents(getFlag("--closing", "0")) ?? 0;
+  const intuBid =
+    (String(options.bid || "2430").replace(/[^0-9]/g, "") || "2430").slice(0, 10);
+
+  const validRows = audit.rows.filter((r) => r.debitCents > 0 || r.creditCents > 0);
+  const explicitClosingCents = hasExplicitClosing
+    ? parseMoneyToCents(String(options.closing))
+    : null;
+  const inferredLastBal = validRows.length > 0 ? validRows[validRows.length - 1].rowBal : null;
+  const closingCents =
+    explicitClosingCents ?? audit.reportedClosingCents ?? inferredLastBal ?? audit.computedClosing ?? 0;
   const closing = (closingCents / 100).toFixed(2);
-  const outFile = getFlag("--out", "");
 
   const trns = [];
   const dates = [];
-  for (let i = 1; i < rows.length; i++) {
-    const r = rows[i];
-    if (/^(AUDIT SUMMARY|TOTALS?:?$)/i.test((r[0] || "").trim())) continue;
-    const dt = toOfxDate(dateIdx !== -1 ? r[dateIdx] : "", dateFormat);
+  for (let i = 0; i < validRows.length; i += 1) {
+    const r = validRows[i];
+    const dt = toOfxDate(r.isoDate || r.rawDate, audit.dateFormat);
     dates.push(dt);
-    const desc = (descIdx !== -1 ? r[descIdx] : "") || "Bank Transaction";
-    let signedCents = 0;
-    if (debitIdx !== -1 || creditIdx !== -1) {
-      const d = Math.abs(parseMoneyToCents(debitIdx !== -1 ? r[debitIdx] : null) ?? 0);
-      const c = Math.abs(parseMoneyToCents(creditIdx !== -1 ? r[creditIdx] : null) ?? 0);
-      signedCents = c - d;
-    } else if (amtIdx !== -1) {
-      signedCents = parseMoneyToCents(r[amtIdx]) ?? 0;
-    }
+    const desc = r.description || "Bank Transaction";
+    // Both checking & credit_card use QuickBooks cashflow convention: charges/outflows negative, payments/inflows positive
+    const signedCents = r.creditCents - r.debitCents;
     const signedStr = (signedCents / 100).toFixed(2);
     const fitId = crypto
       .createHash("sha256")
@@ -128,7 +107,7 @@ function main() {
       .digest("hex")
       .slice(0, 20)
       .toUpperCase();
-    const checkNum = checkIdx !== -1 && r[checkIdx] ? ofxEscape(r[checkIdx], 12) : "";
+    const checkNum = r.checkNumber ? ofxEscape(r.checkNumber, 12) : "";
     const block = [
       "<STMTTRN>",
       `<TRNTYPE>${signedCents >= 0 ? "CREDIT" : "DEBIT"}`,
@@ -145,8 +124,9 @@ function main() {
     trns.push(block.join("\r\n"));
   }
 
-  const dtStart = dates[0] || "20260101120000";
-  const dtEnd = dates[dates.length - 1] || dtStart;
+  const sortedDates = [...dates].sort();
+  const dtStart = sortedDates[0] || "20260101120000";
+  const dtEnd = sortedDates[sortedDates.length - 1] || dtStart;
   const nowStamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
 
   const header = [
@@ -244,16 +224,52 @@ function main() {
         "</OFX>",
       ];
 
-  const qbo = `${header}\r\n${bodyLines.join("\r\n")}\r\n`;
+  return {
+    qbo: `${header}\r\n${bodyLines.join("\r\n")}\r\n`,
+    transactionCount: trns.length,
+    currency,
+    reversedOrder: audit.reversedOrder,
+    positiveCharges: audit.positiveCharges,
+  };
+}
 
+function main() {
+  const args = process.argv.slice(2);
+  const file = args[0];
+  if (!file || file.startsWith("-")) {
+    console.error(
+      "Usage: node bin/csv-to-qbo.mjs <file.csv> [--acct 4821] [--type checking|credit_card] [--positive-charges] [--currency USD|EUR|GBP|CAD|AUD|CHF|NZD|JPY] [--bid 2430] [--date-format auto|mdy|dmy] [--closing 0.00] [--out statement.qbo]"
+    );
+    process.exit(1);
+  }
+
+  let outFile;
+  let opts;
+  try {
+    outFile = readCliFlag(args, "--out");
+    opts = {
+      acct: readCliFlag(args, "--acct") || "0000",
+      accountType: readCliFlag(args, "--type") || "checking",
+      currency: readCliFlag(args, "--currency"),
+      bid: readCliFlag(args, "--bid") || "2430",
+      dateFormat: readCliFlag(args, "--date-format") || "auto",
+      closing: readCliFlag(args, "--closing", { allowNegative: true }),
+      positiveCharges: args.includes("--positive-charges") ? true : undefined,
+    };
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+
+  const res = convertCsvToQbo(fs.readFileSync(file, "utf8"), opts);
   if (outFile) {
-    fs.writeFileSync(outFile, qbo, "utf8");
-    console.log(`Wrote ${trns.length} transactions (${currency}) to ${outFile}`);
+    fs.writeFileSync(outFile, res.qbo, "utf8");
+    console.log(`Wrote ${res.transactionCount} transactions (${res.currency}) to ${outFile}`);
   } else {
-    process.stdout.write(qbo);
+    process.stdout.write(res.qbo);
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectEntrypoint(import.meta.url)) {
   main();
 }

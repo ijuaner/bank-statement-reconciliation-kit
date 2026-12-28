@@ -1,0 +1,11 @@
+Description,,Summary Amt.
+Beginning balance as of 11/01/2026,,"12,500.00"
+Total credits,,"3,400.00"
+Total debits,,"-1,285.50"
+Ending balance as of 11/30/2026,,"14,614.50"
+
+Date,Description,Amount,Running Bal.
+11/01/2026,Beginning balance as of 11/01/2026,,"12,500.00"
+11/04/2026,"STRIPE PAYOUT, INC.","3,400.00","15,900.00"
+11/12/2026,"COMCAST BUSINESS AUTOPAY","-285.50","15,614.50"
+11/24/2026,"OFFICE LEASE — HARBOR LLC","-1,000.00","14,614.50"
